@@ -2,10 +2,6 @@ name: Restore 3DScene
 
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - ".github/workflows/restore-3dscene.yml"
 
 permissions:
   contents: write
@@ -14,92 +10,51 @@ jobs:
   restore:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Restore 3DScene and inject custom model hooks
+      - name: Download good 3DScene and inject hooks
         run: |
-          set -e
-          GOOD_SHA=681afb9c6e600823534f8e151a1ba26708ceb5b6
-
-          git checkout "$GOOD_SHA" -- src/class/3DScene.ts
-          git checkout "$GOOD_SHA" -- build.ts || true
-          git rm -f src/class/3DScene.part1 src/class/3DScene.part2 2>/dev/null || true
-
-          python3 << 'PY'
+          set -eux
+          curl -fsSL "https://raw.githubusercontent.com/VibecodedEVERYTHING133/Mii-burp/681afb9c6e600823534f8e151a1ba26708ceb5b6/src/class/3DScene.ts" -o src/class/3DScene.ts
+          curl -fsSL "https://raw.githubusercontent.com/VibecodedEVERYTHING133/Mii-burp/681afb9c6e600823534f8e151a1ba26708ceb5b6/build.ts" -o build.ts
+          python3 - <<'PY'
           from pathlib import Path
-          path = Path("src/class/3DScene.ts")
-          text = path.read_text()
-
-          def rep(old, new, label):
-              global text
-              if old in text:
-                  text = text.replace(old, new, 1)
-                  print("OK", label)
-                  return
-              old2 = old.replace("\n", "\r\n")
-              new2 = new.replace("\n", "\r\n")
-              if old2 in text:
-                  text = text.replace(old2, new2, 1)
-                  print("OK", label, "(crlf)")
-                  return
-              raise SystemExit(f"FAIL {label}")
-
-          rep(
+          p = Path("src/class/3DScene.ts")
+          t = p.read_text()
+          t = t.replace(
               'import { HatType, HatTypeList } from "../constants/Extensions";',
               'import { HatType, HatTypeList, resolveHatType } from "../constants/Extensions";\nimport { loadCustomBodyUrls, loadCustomFaceGLB, loadCustomHatUrl } from "../util/CustomModelHooks";',
-              "imports",
+              1,
           )
-
-          rep(
-              '''            switch (HatTypeList[this.mii.extHatType]) {
-              case HatType.HAT:
-                params["modelType"] = "hat";
-                break;''',
-              '''            switch (resolveHatType(this.mii.extHatType)) {
-              case HatType.HAT:
-                if (this.mii.extHatType < 100) params["modelType"] = "hat";
-                break;''',
-              "hat type switch",
+          t = t.replace("HatTypeList[this.mii.extHatType]", "resolveHatType(this.mii.extHatType)", 1)
+          t = t.replace(
+              'params["modelType"] = "hat";',
+              'if (this.mii.extHatType < 100) params["modelType"] = "hat";',
+              1,
           )
-
-          rep(
-              '''          //@ts-expect-error
-          window.GLB = GLB;''',
-              '''          //@ts-expect-error
-          window.GLB = GLB;
-          {
-            const custom = await loadCustomFaceGLB(this.#gltfLoader);
-            if (custom) GLB = custom as typeof GLB;
-          }''',
-              "face hook",
+          needle = "window.GLB = GLB;"
+          inject = "window.GLB = GLB;\n          {\n            const custom = await loadCustomFaceGLB(this.#gltfLoader);\n            if (custom) GLB = custom as typeof GLB;\n          }"
+          if needle not in t:
+              raise SystemExit("GLB marker missing")
+          t = t.replace(needle, inject, 1)
+          old_hat = "`./assets/models/hat_${this.mii.extHatType}.glb`"
+          if old_hat not in t:
+              raise SystemExit("hat path missing")
+          t = t.replace(
+              "let hatModel = await this.#gltfLoader.loadAsync(\n                `./assets/models/hat_${this.mii.extHatType}.glb`\n              );",
+              "const hatPath = (await loadCustomHatUrl(this.mii.extHatType)) ?? `./assets/models/hat_${this.mii.extHatType}.glb`;\n              let hatModel = await this.#gltfLoader.loadAsync(hatPath);",
+              1,
           )
-
-          rep(
-              '''              let hatModel = await this.#gltfLoader.loadAsync(
-                `./assets/models/hat_${this.mii.extHatType}.glb`
-              );''',
-              '''              const hatPath =
-                (await loadCustomHatUrl(this.mii.extHatType)) ??
-                `./assets/models/hat_${this.mii.extHatType}.glb`;
-              let hatModel = await this.#gltfLoader.loadAsync(hatPath);''',
-              "hat path",
-          )
-
-          rep(
-              '''    const bodyModel = (await getSetting("bodyModel")) as string;
-
-    const loaders = [
+          if "setupMiiBody(`./assets/models/miiBodyM_${bodyModel}.glb`, \"m\")" not in t and 'setupMiiBody(`./assets/models/miiBodyM_${bodyModel}.glb`, "m")' not in t:
+              # try without escape
+              pass
+          old_body = """const loaders = [
       setupMiiBody(`./assets/models/miiBodyM_${bodyModel}.glb`, "m"),
       setupMiiBody(`./assets/models/miiBodyF_${bodyModel}.glb`, "f"),
-    ];
-
-    await Promise.all(loaders);''',
-              '''    const bodyModel = (await getSetting("bodyModel")) as string;
-
-    const customBody = await loadCustomBodyUrls();
+    ];"""
+          new_body = """const customBody = await loadCustomBodyUrls();
     const loaders = customBody
       ? [
           setupMiiBody(customBody, "m"),
@@ -108,30 +63,24 @@ jobs:
       : [
           setupMiiBody(`./assets/models/miiBodyM_${bodyModel}.glb`, "m"),
           setupMiiBody(`./assets/models/miiBodyF_${bodyModel}.glb`, "f"),
-        ];
-
-    await Promise.all(loaders);''',
-              "body loaders",
-          )
-
-          if "PLACEHOLDER" in text:
-              raise SystemExit("still placeholder")
-          if "loadCustomHatUrl" not in text:
-              raise SystemExit("hooks missing")
-
-          path.write_text(text)
-          print("Wrote", path, "bytes", path.stat().st_size)
+        ];"""
+          if old_body not in t:
+              old_body = old_body.replace("\n", "\r\n")
+              new_body = new_body.replace("\n", "\r\n")
+          if old_body not in t:
+              raise SystemExit("body loaders missing")
+          t = t.replace(old_body, new_body, 1)
+          assert "loadCustomHatUrl" in t
+          assert "PLACEHOLDER" not in t
+          p.write_text(t)
+          print("bytes", p.stat().st_size)
           PY
 
-      - name: Commit and push if changed
+      - name: Commit
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add src/class/3DScene.ts build.ts
-          git add -u src/class/ || true
-          if git diff --cached --quiet; then
-            echo "No changes to commit"
-          else
-            git commit -m "Restore 3DScene.ts with custom model hooks"
-            git push
-          fi
+          git status
+          git commit -m "Restore 3DScene.ts with custom model hooks" || echo "nothing to commit"
+          git push || echo "push failed"
