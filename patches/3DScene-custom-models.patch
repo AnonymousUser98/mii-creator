@@ -1,0 +1,70 @@
+--- a/src/class/3DScene.ts
++++ b/src/class/3DScene.ts
+@@ -31,7 +31,8 @@
+ import { getSoundManager } from "./audio/SoundManager";
+ import { SparkleParticle } from "./3d/effect/SparkleParticle";
+ import { multiplyTexture } from "./3d/canvas/multiplyTexture";
+-import { HatType, HatTypeList } from "../constants/Extensions";
++import { HatType, HatTypeList, resolveHatType } from "../constants/Extensions";
++import { loadCustomBodyUrls, loadCustomFaceGLB, loadCustomHatUrl } from "../util/CustomModelHooks";
+ import localforage from "localforage";
+ import { traverseAddShader, traverseMesh } from "./3d/shader/ShaderUtils";
+ import { getSetting } from "../util/SettingsHelper";
+@@ -497,10 +498,16 @@
+ 
+     const bodyModel = (await getSetting("bodyModel")) as string;
+ 
+-    const loaders = [
+-      setupMiiBody(`./assets/models/miiBodyM_${bodyModel}.glb`, "m"),
+-      setupMiiBody(`./assets/models/miiBodyF_${bodyModel}.glb`, "f"),
+-    ];
++    const customBody = await loadCustomBodyUrls();
++    const loaders = customBody
++      ? [
++          setupMiiBody(customBody, "m"),
++          setupMiiBody(customBody, "f"),
++        ]
++      : [
++          setupMiiBody(`./assets/models/miiBodyM_${bodyModel}.glb`, "m"),
++          setupMiiBody(`./assets/models/miiBodyF_${bodyModel}.glb`, "f"),
++        ];
+ 
+     await Promise.all(loaders);
+ 
+@@ -894,9 +901,9 @@
+           let params: Record<string, string> = {};
+           if (this.mii.extHatType !== 0) {
+             // Custom hat model types
+-            switch (HatTypeList[this.mii.extHatType]) {
++            switch (resolveHatType(this.mii.extHatType)) {
+               case HatType.HAT:
+-                params["modelType"] = "hat";
++                if (this.mii.extHatType < 100) params["modelType"] = "hat";
+                 break;
+               case HatType.FACE_ONLY:
+                 params["modelType"] = "face_only";
+@@ -925,6 +932,10 @@
+           }
+           //@ts-expect-error
+           window.GLB = GLB;
++          {
++            const custom = await loadCustomFaceGLB(this.#gltfLoader);
++            if (custom) GLB = custom as typeof GLB;
++          }
+           this.mii.favoriteColor = favoriteColor;
+ 
+           GLB.scene.name = "MiiHead";
+@@ -934,9 +945,10 @@
+ 
+           try {
+             if (this.mii.extHatType !== 0) {
+-              let hatModel = await this.#gltfLoader.loadAsync(
+-                `./assets/models/hat_${this.mii.extHatType}.glb`
+-              );
++              const hatPath =
++                (await loadCustomHatUrl(this.mii.extHatType)) ??
++                `./assets/models/hat_${this.mii.extHatType}.glb`;
++              let hatModel = await this.#gltfLoader.loadAsync(hatPath);
+ 
+               hatModel.scene.name = "HatScene";
+               hatModel.scene.renderOrder = -1;
