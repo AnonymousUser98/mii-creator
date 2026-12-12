@@ -31,4 +31,10 @@ export const HatTypeList = [
   HatType.HAT, // Bike Helmet
 ];
 
+/** For custom hats (id >= 100), treat as HAT attachment. */
+export function resolveHatType(extHatType: number): HatType {
+  if (extHatType >= 100) return HatType.HAT;
+  return HatTypeList[extHatType] ?? HatType.HEAD;
+}
+
 export const ExtHatFullHeadList = [4, 5, 6];
