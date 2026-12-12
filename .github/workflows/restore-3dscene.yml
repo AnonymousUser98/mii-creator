@@ -5,7 +5,6 @@ on:
   push:
     branches: [main]
     paths:
-      - "patches/3DScene-custom-models.patch"
       - ".github/workflows/restore-3dscene.yml"
 
 permissions:
@@ -20,40 +19,115 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Restore 3DScene from last good commit and apply patch
+      - name: Restore 3DScene and inject custom model hooks
         run: |
           set -e
-          # Last known-good 3DScene before placeholder corruption
           GOOD_SHA=681afb9c6e600823534f8e151a1ba26708ceb5b6
 
           git checkout "$GOOD_SHA" -- src/class/3DScene.ts
+          git checkout "$GOOD_SHA" -- build.ts || true
+          git rm -f src/class/3DScene.part1 src/class/3DScene.part2 2>/dev/null || true
 
-          # Restore stock build.ts if it was modified for the split-parts experiment
-          if [ -f src/class/3DScene.part1 ]; then
-            git checkout "$GOOD_SHA" -- build.ts || true
-            git rm -f src/class/3DScene.part1 src/class/3DScene.part2 2>/dev/null || true
-          fi
+          python3 << 'PY'
+          from pathlib import Path
+          path = Path("src/class/3DScene.ts")
+          text = path.read_text()
 
-          if [ -f patches/3DScene-custom-models.patch ]; then
-            git apply --verbose patches/3DScene-custom-models.patch || git apply --3way patches/3DScene-custom-models.patch
-          fi
+          def rep(old, new, label):
+              global text
+              if old in text:
+                  text = text.replace(old, new, 1)
+                  print("OK", label)
+                  return
+              old2 = old.replace("\n", "\r\n")
+              new2 = new.replace("\n", "\r\n")
+              if old2 in text:
+                  text = text.replace(old2, new2, 1)
+                  print("OK", label, "(crlf)")
+                  return
+              raise SystemExit(f"FAIL {label}")
 
-          # Show whether file looks healthy
-          if grep -q PLACEHOLDER src/class/3DScene.ts; then
-            echo "ERROR: 3DScene still contains PLACEHOLDER"
-            exit 1
-          fi
-          if ! grep -q loadCustomHatUrl src/class/3DScene.ts; then
-            echo "ERROR: custom model hooks not present after patch"
-            exit 1
-          fi
-          wc -c src/class/3DScene.ts
+          rep(
+              'import { HatType, HatTypeList } from "../constants/Extensions";',
+              'import { HatType, HatTypeList, resolveHatType } from "../constants/Extensions";\nimport { loadCustomBodyUrls, loadCustomFaceGLB, loadCustomHatUrl } from "../util/CustomModelHooks";',
+              "imports",
+          )
+
+          rep(
+              '''            switch (HatTypeList[this.mii.extHatType]) {
+              case HatType.HAT:
+                params["modelType"] = "hat";
+                break;''',
+              '''            switch (resolveHatType(this.mii.extHatType)) {
+              case HatType.HAT:
+                if (this.mii.extHatType < 100) params["modelType"] = "hat";
+                break;''',
+              "hat type switch",
+          )
+
+          rep(
+              '''          //@ts-expect-error
+          window.GLB = GLB;''',
+              '''          //@ts-expect-error
+          window.GLB = GLB;
+          {
+            const custom = await loadCustomFaceGLB(this.#gltfLoader);
+            if (custom) GLB = custom as typeof GLB;
+          }''',
+              "face hook",
+          )
+
+          rep(
+              '''              let hatModel = await this.#gltfLoader.loadAsync(
+                `./assets/models/hat_${this.mii.extHatType}.glb`
+              );''',
+              '''              const hatPath =
+                (await loadCustomHatUrl(this.mii.extHatType)) ??
+                `./assets/models/hat_${this.mii.extHatType}.glb`;
+              let hatModel = await this.#gltfLoader.loadAsync(hatPath);''',
+              "hat path",
+          )
+
+          rep(
+              '''    const bodyModel = (await getSetting("bodyModel")) as string;
+
+    const loaders = [
+      setupMiiBody(`./assets/models/miiBodyM_${bodyModel}.glb`, "m"),
+      setupMiiBody(`./assets/models/miiBodyF_${bodyModel}.glb`, "f"),
+    ];
+
+    await Promise.all(loaders);''',
+              '''    const bodyModel = (await getSetting("bodyModel")) as string;
+
+    const customBody = await loadCustomBodyUrls();
+    const loaders = customBody
+      ? [
+          setupMiiBody(customBody, "m"),
+          setupMiiBody(customBody, "f"),
+        ]
+      : [
+          setupMiiBody(`./assets/models/miiBodyM_${bodyModel}.glb`, "m"),
+          setupMiiBody(`./assets/models/miiBodyF_${bodyModel}.glb`, "f"),
+        ];
+
+    await Promise.all(loaders);''',
+              "body loaders",
+          )
+
+          if "PLACEHOLDER" in text:
+              raise SystemExit("still placeholder")
+          if "loadCustomHatUrl" not in text:
+              raise SystemExit("hooks missing")
+
+          path.write_text(text)
+          print("Wrote", path, "bytes", path.stat().st_size)
+          PY
 
       - name: Commit and push if changed
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add src/class/3DScene.ts build.ts || true
+          git add src/class/3DScene.ts build.ts
           git add -u src/class/ || true
           if git diff --cached --quiet; then
             echo "No changes to commit"
