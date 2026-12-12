@@ -1,0 +1,63 @@
+name: Restore 3DScene
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "patches/3DScene-custom-models.patch"
+      - ".github/workflows/restore-3dscene.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  restore:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Restore 3DScene from last good commit and apply patch
+        run: |
+          set -e
+          # Last known-good 3DScene before placeholder corruption
+          GOOD_SHA=681afb9c6e600823534f8e151a1ba26708ceb5b6
+
+          git checkout "$GOOD_SHA" -- src/class/3DScene.ts
+
+          # Restore stock build.ts if it was modified for the split-parts experiment
+          if [ -f src/class/3DScene.part1 ]; then
+            git checkout "$GOOD_SHA" -- build.ts || true
+            git rm -f src/class/3DScene.part1 src/class/3DScene.part2 2>/dev/null || true
+          fi
+
+          if [ -f patches/3DScene-custom-models.patch ]; then
+            git apply --verbose patches/3DScene-custom-models.patch || git apply --3way patches/3DScene-custom-models.patch
+          fi
+
+          # Show whether file looks healthy
+          if grep -q PLACEHOLDER src/class/3DScene.ts; then
+            echo "ERROR: 3DScene still contains PLACEHOLDER"
+            exit 1
+          fi
+          if ! grep -q loadCustomHatUrl src/class/3DScene.ts; then
+            echo "ERROR: custom model hooks not present after patch"
+            exit 1
+          fi
+          wc -c src/class/3DScene.ts
+
+      - name: Commit and push if changed
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add src/class/3DScene.ts build.ts || true
+          git add -u src/class/ || true
+          if git diff --cached --quiet; then
+            echo "No changes to commit"
+          else
+            git commit -m "Restore 3DScene.ts with custom model hooks"
+            git push
+          fi
